@@ -187,11 +187,12 @@ public:
             Eigen::Vector3d v2 = (waypoints[i+1] - waypoints[i]).normalized();
             // 夹角余弦值通过点积计算，越接近1越直
             double dot = v1.dot(v2); 
-            smooth_cost += (1.0 - dot) * 100.0; 
+            smooth_cost += (1.0 - dot) * 500.0; // [修改] 大幅增加平滑惩罚权重 (100 -> 500)
         }
 
         // 权重分配
-        total_cost = 1.0 * length_cost + 1.0 * collision_cost + 0.5 * smooth_cost;
+        // [修改] 提高 smooth_cost 的比例，使路径更加柔和平滑
+        total_cost = 1.0 * length_cost + 1.0 * collision_cost + 2.0 * smooth_cost;
         return total_cost;
     }
 
@@ -312,9 +313,9 @@ public:
         Eigen::Vector3d goal(80, 80, 20); 
 
         // 设置 PSO 参数: 
-        // 8个中间航点, 50个粒子, 迭代100次
+        // [修改] 增加点位数量(8->15)和平滑权重，迭代次数增加，使轨迹更柔和
         ROS_INFO("Initializing PSO Planner...");
-        PSOPlanner planner(8, 50, 100);
+        PSOPlanner planner(15, 100, 200);
         planner.setStartGoal(start, goal);
 
         ROS_INFO("Start Planning...");
@@ -323,42 +324,73 @@ public:
 
         publishPath(path_points);
         
-        // 简单的执行逻辑：每隔一段时间发送下一个点
+        // [修改] 轨迹跟踪逻辑优化：线性插值平滑 + 速度控制 + 偏航角(Yaw)设定
+        // 不再直接发送离散航点，而是根据在这里设定的速度进行平滑移动
         ros::Rate rate(20.0);
-        size_t current_idx = 0;
-        double waypoint_threshold = 1.0; 
         
-        ROS_INFO("Starting Execution Loop...");
+        if (path_points.size() < 2) return;
+
+        size_t segment_idx = 0; 
+        ros::Time segment_start_time = ros::Time::now(); // 记录当前航段开始时间
+        Eigen::Vector3d prev_wp = path_points[0];
+        Eigen::Vector3d next_wp = path_points[1];
+        
+        double desired_speed = 2.0; // [修改] 设定飞行速度 2.0 m/s，解决"飞行太快"问题，便于观察
+
+        ROS_INFO("Starting Execution Loop with Smooth Interpolation & Yaw Control...");
         
         while(ros::ok()) {
             // 发布轨迹可视化
             publishPath(path_points);
 
-            // 如果有位置信息，判断是否到达当前航点
-            if (has_pose_ && current_idx < path_points.size()) {
-                double dist = std::sqrt(
-                    std::pow(current_pose_.pose.position.x - path_points[current_idx].x(), 2) + 
-                    std::pow(current_pose_.pose.position.y - path_points[current_idx].y(), 2) + 
-                    std::pow(current_pose_.pose.position.z - path_points[current_idx].z(), 2)
-                );
-                
-                if (dist < waypoint_threshold) {
-                    ROS_INFO("Reached waypoint %lu", current_idx);
-                    current_idx++;
+            ros::Time now = ros::Time::now();
+            double segment_dist = (next_wp - prev_wp).norm();
+            double segment_duration = segment_dist / desired_speed;
+            
+            // 计算当前段的进度 [0.0, 1.0]
+            double elapsed = (now - segment_start_time).toSec();
+            // 防止除以极小值
+            double progress = (segment_duration > 0.01) ? (elapsed / segment_duration) : 1.0;
+
+            if (progress >= 1.0) {
+                // 到达当前段终点，切换下一段
+                segment_idx++;
+                if (segment_idx < path_points.size() - 1) {
+                    prev_wp = path_points[segment_idx];
+                    next_wp = path_points[segment_idx+1];
+                    segment_start_time = ros::Time::now();
+                    progress = 0.0;
+                    ROS_INFO("Reached waypoint %lu, switching to next segment.", segment_idx);
+                } else {
+                    // 到达终点
+                    progress = 1.0;
+                    if(segment_idx == path_points.size() - 1) {
+                         ROS_INFO_THROTTLE(5.0, "Target Reached! Hovering...");
+                    }
                 }
             }
 
-            // 发送控制指令给 PX4
-            // 如果已经到达终点，就一直发送终点位置，保持悬停
-            size_t send_idx = (current_idx < path_points.size()) ? current_idx : (path_points.size() - 1);
+            // 插值计算当前目标位置
+            Eigen::Vector3d des_pos = prev_wp + (next_wp - prev_wp) * progress;
             
+            // [修改] 计算朝向 (Yaw)，面向下一个点
+            // atan2(dy, dx)
+            Eigen::Vector3d dir = (next_wp - prev_wp);
+            double yaw = std::atan2(dir.y(), dir.x());
+
             geometry_msgs::PoseStamped target;
-            target.header.stamp = ros::Time::now();
+            target.header.stamp = now;
             target.header.frame_id = "map"; // 或 local_origin
-            target.pose.position.x = path_points[send_idx].x();
-            target.pose.position.y = path_points[send_idx].y();
-            target.pose.position.z = path_points[send_idx].z();
-            target.pose.orientation.w = 1.0; 
+            target.pose.position.x = des_pos.x();
+            target.pose.position.y = des_pos.y();
+            target.pose.position.z = des_pos.z();
+            
+            // [修改] 设定四元数 target.pose.orientation 以对准轨迹方向
+            // 绕Z轴旋转 yaw 角: x=0, y=0, z=sin(yaw/2), w=cos(yaw/2)
+            target.pose.orientation.x = 0.0;
+            target.pose.orientation.y = 0.0;
+            target.pose.orientation.z = sin(yaw / 2.0);
+            target.pose.orientation.w = cos(yaw / 2.0);
 
             setpoint_pub_.publish(target);
             
