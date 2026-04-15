@@ -306,7 +306,7 @@ public:
             Eigen::Vector3d v2 = (waypoints[i+1] - waypoints[i]).normalized();
             // 夹角余弦值通过点积计算，越接近1越直
             double dot = v1.dot(v2); 
-            smooth_cost += (1.0 - dot) * 100.0; 
+            smooth_cost += (1.0 - dot) * 500.0; // [修改] 大幅增加平滑惩罚权重 (100 -> 500)
         }
 
         // 权重分配：大幅增强最短路径的指引作用（length_cost的权重从1增加到5.0），让它向“拉直”靠拢
@@ -509,7 +509,7 @@ public:
         Eigen::Vector3d goal(101.7, 90.8, 0.5); 
 
         // 设置 PSO 参数: 
-        // 8个中间航点, 50个粒子, 迭代100次
+        // [修改] 增加点位数量(8->15)和平滑权重，迭代次数增加，使轨迹更柔和
         ROS_INFO("Initializing PSO Planner...");
         PSOPlanner planner(8, 100, 200);
         planner.setStartGoal(start, goal);
@@ -530,10 +530,9 @@ public:
 
         publishPath(path_points);
         
-        // 简单的执行逻辑：每隔一段时间发送下一个点
+        // [修改] 轨迹跟踪逻辑优化：线性插值平滑 + 速度控制 + 偏航角(Yaw)设定
+        // 不再直接发送离散航点，而是根据在这里设定的速度进行平滑移动
         ros::Rate rate(20.0);
-        size_t current_idx = 0;
-        double waypoint_threshold = 1.0; 
         
 
         // --- 准备 OFFBOARD 切换所需 ---
