@@ -14,13 +14,15 @@ find_package(catkin REQUIRED COMPONENTS
 
 ## Find Eigen3 for matrix operations
 find_package(Eigen3 REQUIRED)
+find_package(OpenCV REQUIRED)
 
 ## System dependencies are found with CMake's conventions
-## include_directories(include ${catkin_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIRS})
+## include_directories(include ${catkin_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIRS} ${OpenCV_INCLUDE_DIRS})
 include_directories(
   include
   ${catkin_INCLUDE_DIRS}
   ${EIGEN3_INCLUDE_DIRS}
+  ${OpenCV_INCLUDE_DIRS}
 )
 
 ## Declare a catkin package
@@ -37,12 +39,10 @@ add_executable(pso_planner_node src/pso_planner_node.cpp)
 ## Specify libraries to link a library or executable target against
 target_link_libraries(pso_planner_node
   ${catkin_LIBRARIES}
+  ${OpenCV_LIBRARIES}
 )
 
-add_executable(offboard_trigger_node src/offboard_trigger_node.cpp)
-target_link_libraries(offboard_trigger_node
-  ${catkin_LIBRARIES}
-)
+
 
 ## Install targets
 install(TARGETS pso_planner_node

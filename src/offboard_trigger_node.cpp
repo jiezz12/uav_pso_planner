@@ -45,9 +45,9 @@ int main(int argc, char **argv)
 
     ros::Time last_request = ros::Time::now();
 
-    ROS_INFO("WARNING: Before this node switches mode, make sure 'pso_planner_node' is running and publishing setpoints.");
-    ROS_INFO("Waiting 5 seconds before attempting switch...");
-    ros::Duration(5.0).sleep(); // 给其他节点一点启动时间
+    //ROS_INFO("WARNING: Before this node switches mode, make sure 'pso_planner_node' is running and publishing setpoints.");
+    //ROS_INFO("Waiting 5 seconds before attempting switch...");
+    //ros::Duration(5.0).sleep(); // 给其他节点一点启动时间
 
     while(ros::ok()){
         // 1. 尝试切换到 OFFBOARD

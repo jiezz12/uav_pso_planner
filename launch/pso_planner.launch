@@ -5,10 +5,6 @@
         <!-- 可以在后续添加参数配置 -->
     </node>
 
-    <!-- 2. Offboard Trigger Node: 负责检测状态并切换到 OFFBOARD + ARM -->
-    <!-- 该节点启动后会主动等待连接，并等待 5 秒让 Planner 准备好 -->
-    <node pkg="uav_pso_planner" type="offboard_trigger_node" name="offboard_trigger_node" output="screen" />
-
     <!-- Optional: Launch RViz for visualization -->
-    <!-- <node name="rviz" pkg="rviz" type="rviz" args="-d $(find uav_pso_planner)/config/planner.rviz" /> -->
+    <node name="rviz" pkg="rviz" type="rviz" args="-d $(find uav_pso_planner)/config/planner.rviz" /> 
 </launch>

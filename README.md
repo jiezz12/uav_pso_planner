@@ -1,84 +1,71 @@
-# UAV PSO Planner
+# UAV PSO Planner (ROS + PX4)
 
-这是一个基于粒子群优化算法 (PSO) 的无人机路径规划功能包。它能够在模拟的复杂地形环境中，规划出一条从起点到终点的无碰撞、平滑路径，并通过 MAVROS 控制无人机飞行。
+这是一个基于改进粒子群优化算法 (Particle Swarm Optimization, PSO) 的无人机三维路径规划与控制功能包。专为复杂山地环境与 PX4 仿真平台 (SITL) 设计，提供实时避障、自动起飞、地形同步解析以及 RViz 3D 渲染功能。
 
-## 功能特点
-- **三维路径规划**：在三维空间中寻找最优路径。
-- **地形避障**：内置模拟地形生成与简单的避障检测。
-- **MAVROS 接口兼容**：直接订阅 UAV 位置并发布控制指令。
-- **平滑性优化**：代价函数包含平滑项，避免急转弯。
+## 🌟 核心特性 (最新更新)
 
-## 依赖项
-- ROS Noetic (或其他版本)
-- MAVROS (`mavros`, `mavros_msgs`)
-- Geometry Msgs
-- Eigen3
+1. **自动 Offboard 模式切入与全流程自动化**
+   * 原本独立的 `offboard_trigger_node` 已并入主节点。
+   * 启动规划器后，自动进入 `OFFBOARD` 模式并执行 `ARM` 解锁；起飞前自动插入一个原地垂直拔高航点 (Z+2.5m) 并继承当前真实偏航角(Yaw)，解决PX4地面摩擦起飞保护锁死问题。
+   * **终点自动降落**：当无人机抵达目标航点后，将自动向飞控发送 `AUTO.LAND` 模式指令，实现从起飞、避障巡航、到最终着陆的全流线闭环。
 
-## 编译方法
+2. **Gazebo Heightmap 精确地形映射 (OpenCV 16-bit)**
+   * **高精度解码**：使用 `cv::IMREAD_ANYDEPTH` 支持 16-bit 灰度高程图解析，结合**双线性插值 (Bilinear Interpolation)**，计算出亚像素级别的平滑物理高度，彻底告别“楼梯状”离散地形。
+   * **全局坐标系偏移补偿 (Offset)**：完美解决了 MAVROS 的 Local 原点 (0,0) 与 Gazebo World 绝对坐标 (如 `-40.8, -59.79`) 不对齐的问题。规划路径依然给 PX4 发送 Local 相对坐标，但在碰撞检测时会自动映射回 Gazebo 绝对坐标读取地形。
+
+3. **高质量 RViz 真实感实心山体渲染**
+   * 使用 `visualization_msgs::Marker::CUBE_LIST` 将地形转换为真实的 3D 点云阵列。
+   * **实心重构**：从薄薄的地表单层外壳改为从地面 `Z=0` 一直向上堆叠的实心体素阵列，完美展现不可逾越的山体壁垒。结合动态高度取色(低海拔偏绿，高海拔偏红)，直观展示连绵山脉。
+
+4. **进阶版 PSO 引擎 (避障与寻优极度强化)**
+   为了解决传统 PSO 容易陷入局部最优（导致绕圈、穿模撞山）的问题，本次更新对底层算法进行了全面重构：
+   * **垂直维度释放**：将搜索天花板 `max_z_` 从 10m 提高至 50m。当山体如长城般阻挡去路时，无人机不再被迫从山腹穿模，而是获得了向上拉升翻越山峰的自由度。
+   * **三维膨胀半径 (Inflation Radius)**：碰撞检测不仅看无人机的中轴线，还会扫描无人机周边 `2.0m` 半径的水平范围 (`dx, dy`)，找出区域最高点，并在此之上加上 `2.0m` 的垂直安全距离 (`safe_dist`) 以抵抗下洗气流，确保机翼绝对安全。
+   * **侵入深度梯度惩罚 (Gradient Penalty)**：放弃了以前非黑即白的固定碰撞罚分 `10000`。现在一旦发生碰撞，不仅有 `10000` 的基础惩罚，还会加上 `5000 * 侵入山体深度` 的梯度惩罚。这赋予了 PSO 粒子“感知深浅”的能力，引导它们迅速逃离山壁深渊。
+   * **精英启发初始化 (Elite Initialization)**：在初始化成百上千漫天乱飞的粒子时，特意将 **0 号粒子** 安排为一条“预先拔高10m的绝对直线”。即便它大概率撞山，也能在迭代初期提供强大的“向两点线段靠拢”的社会参考(Global Best)，防止种群在巨大地图中发散出极其绕远的航线。
+   * **拉扯权重失衡修正**：代价函数 `calculateFitness` 中，将路径长度代价 (`length_cost`) 的权重暴增至 `5.0`。在没撞山的前提下，路径就像被一根强力橡皮筋死死拉紧，最终得到一条平滑、直接、翻山越岭的最短路线。
+
+## 🛠 依赖项 (Dependencies)
+
+* [ROS 1](http://wiki.ros.org/noetic/Installation) (Ubuntu 20.04 / ROS Noetic 测试通过)
+* [MAVROS](http://wiki.ros.org/mavros) (与 PX4 FCU 通信)
+* **Eigen3** (三维向量以及矩阵运算)
+* **OpenCV** (解析高程灰度图片，新增依赖)
+
 ```bash
-cd ~/catkin_ws  # 进入你的工作空间
-catkin_make
-source devel/setup.bash
+# 如果缺少 OpenCV 则安装：
+sudo apt-get install libopencv-dev ros-noetic-vision-opencv
 ```
 
-## 使用说明
+## 🚀 快速使用
 
-### 1. 一键启动 (One-Step Launch)
-现在的 Launch 文件集成了路径规划与自动起飞功能。
-```bash
-roslaunch uav_pso_planner pso_planner.launch
-```
-**启动流程：**
-1.  **`pso_planner_node`** 启动，根据当前位置规划路径，并开始持续发布 `/mavros/setpoint_position/local`。
-2.  **`offboard_trigger_node`** 启动，等待 5 秒以确保规划器就绪。
-3.  **模式切换**：检测到 Setpoint 数据流后，自动将 PX4 切换至 `OFFBOARD` 模式并 `ARM` (解锁)。
-4.  **执行飞行**：无人机起飞并沿着 PSO 规划的路径飞行。
+1. 启动你的 Gazebo 与 PX4 仿真环境 (包含对应的地形世界):
+   ```bash
+   roslaunch px4 posix_sitl.launch world:=<your_custom_world>
+   ```
+2. 启动规划器 (它将自动接管控制并发布 RViz):
+   ```bash
+   roslaunch uav_pso_planner pso_planner.launch
+   ```
 
-### 2. (可选) 手动分步启动
-如果你想调试或手动控制起飞，可以分别运行节点（不推荐）：
-```bash
-# 终端 1: 启动规划器 (只发指令，不起飞)
-rosrun uav_pso_planner pso_planner_node
+## 🗺️ 如何适配你自己的 Gazebo 世界？
 
-# 终端 2: 启动触发器 (负责切模式和解锁)
-rosrun uav_pso_planner offboard_trigger_node
-```
+1. **替换地图图片**：
+   把你用于在 Gazebo 里生成地形起伏的那张灰度图 (`.png` 格式)，复制到该功能包下覆盖：
+   `uav_pso_planner/maps/terrain.png`
 
-### 3. 初始位置与目标点 (Initial Position & Goal)
-**Q: 我是否需要明确初始位置？**
-**A: 不需要手动指定。** 
-程序启动时会自动监听 `/mavros/local_position/pose` 话题来获取无人机的当前位置作为**起点**。
-- 如果能在 2 秒内接收到 UAV 位置，则使用该位置作为起点。
-- 如果未接收到位置信息（例如未连接飞控），则默认起点为 `(0, 0, 5)`。
+2. **校准物理参数**：
+   打开 `src/pso_planner_node.cpp` 中的 `Environment` 构造函数，将地图的分辨率和拉伸高度与你在 Gazebo model (如 `.world` 文件中 `<size>`) 里的配置对齐：
+   ```cpp
+   resolution_ = 0.2;  // 图片中 1 个像素代表实际物理空间多少米
+   max_height_ = 40.0; // 纯白(255) 对应的物理最高高度 (米)
+   ```
 
-**目标点配置：**
-目前目标点在代码中**硬编码**为 `(80, 80, 20)`。
-如果需要修改目标点，请编辑 `src/pso_planner_node.cpp` 中的 `main` / `PlannerNode::run` 函数：
-```cpp
-// 目标：飞到 (80, 80, 20)
-Eigen::Vector3d goal(80, 80, 20); 
-```
-修改后需重新编译。
+3. 重新编译: `catkin_make`，即可看到无人机在你的专属世界中进行完美绕山飞行！
 
-### 4. 速度限制 (Velocity Limits)
-**Q: 有没有限制速度？**
-**A: 规划器本身不直接控制速度，而是发布位置期望值 (Setpoints)。**
-- 规划器生成的只是空间中的航点（Waypoints）。
-- 节点会根据无人机与当前航点的距离（当前阈值为 1.0m）判断是否切换到下一个航点。
-- **实际飞行速度**完全取决于飞控（PX4/ArduPilot）内部的参数设置（如 `MPC_XY_VEL_MAX`）。规划器只是告诉飞机“去哪里”，飞得“多快”由飞控决定。
 
-### 5. 话题接口 (Topics)
+本项目由AI生成，仅用于学习交流，实验验证。
 
-**订阅 (Subscribed Topics):**
-- `/mavros/local_position/pose` (`geometry_msgs/PoseStamped`): 获取无人机实时位置。
 
-**发布 (Published Topics):**
-- `/uav/pso_path` (`nav_msgs/Path`): 发布规划好的完整路径，可在 RViz 中显示。
-- `/mavros/setpoint_position/local` (`geometry_msgs/PoseStamped`): 发送给飞控的目标位置指令。
-
-## 参数调整
-目前主要参数在 `src/pso_planner_node.cpp` 中定义，修改需重新编译：
-
-- **搜索范围**：`min_x_`, `max_x_`, `min_z_` 等（默认 z 轴高度限制 5m - 50m）。
-- **航点数量**：`num_waypoints_` (默认为 8 个中间点)。
-- **粒子群参数**：粒子数量、迭代次数等。
+起点：-40.8，-59.79， 0.05
+重点：60.9,31.02,0.5
