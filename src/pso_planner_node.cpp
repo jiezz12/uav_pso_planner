@@ -51,8 +51,8 @@ public:
 
         // ================= 参数配置区 =================
         // 这里需要你根据 Gazebo 地形缩放比例进行调整
-        resolution_ = 0.2;  // 例如：图像中1个像素代表物理空间 0.2 米
-        max_height_ = 40.0; // 纯白(255)对应的屋顶或山峰最大高度为 40 米
+        resolution_ = 129.0 / 474.0;  // 物理尺寸(129米) / 像素尺寸(474像素) ≈ 0.272 米/像素
+        max_height_ = 20.0; // 纯白(255)对应的屋顶或山峰最大高度为 40 米
         
         // 我们假设图片正中心位置对应的世界坐标是 (0, 0)
         // 这个偏移量用来把物理(x,y) 转换到 图片(u,v) 
@@ -219,7 +219,7 @@ public:
         min_y_ = -10; max_y_ = 120;
         // 把最高飞行限制放宽到 50m，从而允许无人机通过“爬升”飞越地形，
         // 否则如果地形像长城一样横挡在中间而你死卡10m高度，它除了撞死穿模之外别无选择
-        min_z_ = 5;   max_z_ = 50; // 飞行高度限制
+        min_z_ = 5;   max_z_ = 13; // 飞行高度限制
 
         std::random_device rd;
         rng_ = std::mt19937(rd());
@@ -410,8 +410,17 @@ public:
             for(size_t i=0; i<final_path.size()-1; ++i) {
                 Eigen::Vector3d p0 = final_path[i];
                 Eigen::Vector3d p1 = final_path[i+1];
-                smoothed_path.push_back(0.75 * p0 + 0.25 * p1);
-                smoothed_path.push_back(0.25 * p0 + 0.75 * p1);
+                
+                Eigen::Vector3d p_new1 = 0.75 * p0 + 0.25 * p1;
+                Eigen::Vector3d p_new2 = 0.25 * p0 + 0.75 * p1;
+                
+                // [极简补丁] 防止曲线平滑时的"切角"导致轨迹陷入山体内部
+                // 强行托底：确保平滑出来的中间点，最低不能低于当地地形 + 2.5米的安全高度
+                p_new1.z() = std::max(p_new1.z(), env_.getTerrainHeight(p_new1.x(), p_new1.y()) + 2.5);
+                p_new2.z() = std::max(p_new2.z(), env_.getTerrainHeight(p_new2.x(), p_new2.y()) + 2.5);
+                
+                smoothed_path.push_back(p_new1);
+                smoothed_path.push_back(p_new2);
             }
             smoothed_path.push_back(final_path.back());
             final_path = smoothed_path;
