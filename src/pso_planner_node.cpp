@@ -219,7 +219,7 @@ public:
         min_y_ = -10; max_y_ = 120;
         // 把最高飞行限制放宽到 50m，从而允许无人机通过“爬升”飞越地形，
         // 否则如果地形像长城一样横挡在中间而你死卡10m高度，它除了撞死穿模之外别无选择
-        min_z_ = 1;   max_z_ = 50; // 飞行高度限制
+        min_z_ = 5;   max_z_ = 50; // 飞行高度限制
 
         std::random_device rd;
         rng_ = std::mt19937(rd());
@@ -308,9 +308,35 @@ public:
             double dot = v1.dot(v2); 
             smooth_cost += (1.0 - dot) * 500.0; // [修改] 大幅增加平滑惩罚权重 (100 -> 500)
         }
+        
+        // 4. 航点均匀分布代价 (Uniformity Cost) - 防止航点过于密集或稀疏
+        double uniform_cost = 0.0;
+        double avg_dist = length_cost / (waypoints.size() - 1);
+        for(size_t i=0; i<waypoints.size()-1; ++i) {
+            double dist = (waypoints[i+1] - waypoints[i]).norm();
+            uniform_cost += std::pow(dist - avg_dist, 2) * 50.0;
+        }
 
-        // 权重分配：大幅增强最短路径的指引作用（length_cost的权重从1增加到5.0），让它向“拉直”靠拢
-        total_cost = 5.0 * length_cost + 1.0 * collision_cost + 2.0 * smooth_cost;
+        // 5. 高度变化惩罚 (Altitude Change Cost) - 极力避免无人机忽高忽低 (防止掉高度再爬升)
+        double altitude_cost = 0.0;
+        for(size_t i=0; i<waypoints.size()-1; ++i) {
+            // 惩罚绝对的垂直位移量，迫使其尽量保持平飞
+            double dz = waypoints[i+1].z() - waypoints[i].z();
+            altitude_cost += std::abs(dz) * 15.0; 
+        }
+        // 额外严厉惩罚“V字型”轨迹：即先下降后突然爬升（不符合固定高度飞行的直觉）
+        for(size_t i=1; i<waypoints.size()-1; ++i) {
+            double dz1 = waypoints[i].z() - waypoints[i-1].z();
+            double dz2 = waypoints[i+1].z() - waypoints[i].z();
+            if (dz1 < -0.2 && dz2 > 0.2) {
+                altitude_cost += 800.0; // 给予高额惩罚，杜绝凹坑轨迹
+            }
+            // 惩罚垂直方向的剧烈加速度(高度折线突变)
+            altitude_cost += std::abs(dz2 - dz1) * 30.0;
+        }
+
+        // 权重分配：综合平滑和启发式的改进
+        total_cost = 5.0 * length_cost + 1.0 * collision_cost + 2.0 * smooth_cost + 1.0 * uniform_cost + 1.0 * altitude_cost;
         return total_cost;
     }
 
@@ -374,6 +400,23 @@ public:
             final_path.push_back(Eigen::Vector3d(global_best_pos_[3*i], global_best_pos_[3*i+1], global_best_pos_[3*i+2]));
         }
         final_path.push_back(goal_pt_);
+
+        // =======================
+        // 后处理: 走三次 Chaikin 递角切分法平滑，生成柔和曲线控制点
+        // =======================
+        for(int iter=0; iter<3; ++iter) {
+            std::vector<Eigen::Vector3d> smoothed_path;
+            smoothed_path.push_back(final_path.front());
+            for(size_t i=0; i<final_path.size()-1; ++i) {
+                Eigen::Vector3d p0 = final_path[i];
+                Eigen::Vector3d p1 = final_path[i+1];
+                smoothed_path.push_back(0.75 * p0 + 0.25 * p1);
+                smoothed_path.push_back(0.25 * p0 + 0.75 * p1);
+            }
+            smoothed_path.push_back(final_path.back());
+            final_path = smoothed_path;
+        }
+
         return final_path;
     }
 };
@@ -542,6 +585,9 @@ public:
         arm_cmd.request.value = true;
         ros::Time last_request = ros::Time::now();
 
+        size_t current_idx = 0;
+        double waypoint_threshold = 1.5;
+
         // [关键] PX4 要求在切入 OFFBOARD 之前，必须在流中预发一段时间的点
         ROS_INFO("Sending initial setpoints to allow OFFBOARD switch...");
         geometry_msgs::PoseStamped init_target;
@@ -565,15 +611,15 @@ public:
             publishPath(path_points);
 
 
-            // --- 尝试切换 OFFBOARD 和 ARM ---
-            if (current_state_.mode != "OFFBOARD" && (ros::Time::now() - last_request > ros::Duration(5.0))) {
-                ROS_INFO("Attempting to switch to OFFBOARD mode...");
-                if( set_mode_client_.call(offb_set_mode) && offb_set_mode.response.mode_sent) {
-                    ROS_INFO("Offboard enabled");
-                }
-                last_request = ros::Time::now();
-            } else {
-                if (current_state_.mode == "OFFBOARD" && !current_state_.armed && (ros::Time::now() - last_request > ros::Duration(5.0))) {
+            // --- 尝试切换 OFFBOARD 和 ARM (仅在未到达终点时执行) ---
+            if (current_idx < path_points.size()) {
+                if (current_state_.mode != "OFFBOARD" && (ros::Time::now() - last_request > ros::Duration(5.0))) {
+                    ROS_INFO("Attempting to switch to OFFBOARD mode...");
+                    if( set_mode_client_.call(offb_set_mode) && offb_set_mode.response.mode_sent) {
+                        ROS_INFO("Offboard enabled");
+                    }
+                    last_request = ros::Time::now();
+                } else if (current_state_.mode == "OFFBOARD" && !current_state_.armed && (ros::Time::now() - last_request > ros::Duration(5.0))) {
                     ROS_INFO("Attempting to ARM vehicle...");
                     if (arming_client_.call(arm_cmd) && arm_cmd.response.success) {
                         ROS_INFO("Vehicle armed");
